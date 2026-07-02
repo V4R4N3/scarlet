@@ -20,16 +20,12 @@ class Settings(BaseSettings):
     # Gemini
     GEMINI_API_KEY: str
     GEMINI_MODEL: str = "gemini-3.5-flash"
-<<<<<<< HEAD
-    #GEMINI_MODEL: str = "gemini-3.1-flash-lite"
-=======
     
     # Resend
     RESEND_API_KEY: str
 
     # Frontend
     FRONTEND_URL: str = "http://localhost:3000"
->>>>>>> e206c6d1d3d441b01af99d0d7e0a8590d41fab99
 
     # Scarlet persona system prompt
     SCARLET_SYSTEM_PROMPT: str = """

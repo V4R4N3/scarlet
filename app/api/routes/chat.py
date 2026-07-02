@@ -10,8 +10,9 @@ from app.db.session import AsyncSessionLocal, get_session
 from app.models.conversation import Conversation, MemoryStatus, Message, MessageRole, UserMemory
 from app.models.user import User
 from app.schemas.chat import ChatRequest, ConversationResponse, MessageResponse, CreateConversationRequest
-from app.services.gemini import stream_scarlet_response
+from app.services.gemini import *
 from app.core.dependencies import get_current_user
+from app.services.memory_service import *
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
@@ -30,15 +31,20 @@ async def _get_memory_context(user_id: uuid.UUID, session: AsyncSession) -> str:
 
 
 async def _get_conversation_history(
-    conversation_id: uuid.UUID, session: AsyncSession
+    conversation_id: uuid.UUID, session: AsyncSession, limit: int = 14
 ) -> List[dict]:
-    """Fetch prior messages for a conversation to pass as Gemini history."""
+    """Fetch the most recent messages for a conversation to pass as Gemini history."""
     result = await session.exec(
         select(Message)
         .where(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at)
+        .order_by(Message.created_at.desc()) # 1. Order descending to get the newest first
+        .limit(limit)                        # 2. Limit the payload size
     )
     messages = result.all()
+    
+    # 3. Reverse them back so they are in chronological order for Gemini
+    messages.reverse() 
+    
     return [{"role": msg.role.value, "content": msg.content} for msg in messages]
 
 """
@@ -106,22 +112,42 @@ async def chat_stream(
         ):
             full_response.append(token)
             yield f"data: {token}\n\n"
-
+            
         async with AsyncSessionLocal() as new_session:
-            # Save assistant message
+            # 1. Save assistant message
+            assistant_content = "".join(full_response)
             assistant_msg = Message(
                 conversation_id=conversation.id,
                 role=MessageRole.assistant,
-                content="".join(full_response),
+                content=assistant_content,
             )
             new_session.add(assistant_msg)
 
-            # Update conversation timestamp directly without re-adding the object
+            # 2. Update conversation timestamp
             await new_session.exec(
                 update(Conversation)
                 .where(Conversation.id == conversation.id)
                 .values(updated_at=datetime.utcnow())
             )
+
+            # 3. BACKGROUND MEMORY EXTRACTION PIPELINE
+            try:
+                # Extract facts out-of-band using Gemini
+                extracted_facts = await extract_memories_from_chat(
+                    user_message=payload.message,
+                    assistant_message=assistant_content
+                )
+                
+                # Loop through and upsert any detected memories
+                for fact in extracted_facts:
+                    await upsert_user_memory(
+                        user_id=user_id,
+                        memory_data=fact,
+                        session=new_session
+                    )
+            except Exception as e:
+                # Log the error but don't fail the chat stream response
+                print(f"Memory extraction failed background thread: {e}")
 
             await new_session.commit()
 

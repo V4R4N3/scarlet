@@ -198,10 +198,7 @@ async def forgot_password(
     user = result.first()
 
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
+        return {"message": "If that email exists in our system, a reset link has been sent."}
 
     # Generate reset token
     reset_token = secrets.token_urlsafe(32)
